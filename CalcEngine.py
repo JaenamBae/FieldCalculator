@@ -75,15 +75,15 @@ class CalcEngine:
 
         # 2. 회전 각도 및 초기 위치 파싱 (speed는 이미 rad/s 단위)
         omega = float(mb.get("speed", 0.0))
-        init_pos_deg = float(mb.get("initial_position", mb.get("initial_angle", 0.0)))
+        init_pos = float(mb.get("initial_position", 0))
         mb_type = mb.get("type", "Rotary")
 
         if mb_type != "Rotary":
             return nodes
 
         t = self.dm.time_steps[time_step_idx]
-        # 💡 각속도(rad/s) * 시간(s)에 초기 위치(deg -> rad)를 더함
-        theta = np.radians(init_pos_deg) + omega * t
+        # 각속도(rad/s) * 시간(s)에 초기 위치를 더함
+        theta = init_pos + omega * t
 
         if theta == 0.0:
             return nodes

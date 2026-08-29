@@ -301,8 +301,8 @@ def main():
     print("=" * 60)
 
     try:
-        # 💡 스텝을 바꿔보세요! (예: 0 -> 10스텝으로 변경)
-        time_step_idx = 20
+        # 스텝을 바꿔보세요! (예: 0 -> 10스텝으로 변경)
+        time_step_idx = 0
 
         all_tri_nodes = []
         all_B_mag = []
@@ -327,7 +327,7 @@ def main():
         combined_tri_nodes = np.vstack(all_tri_nodes)
         combined_B_mag = np.concatenate(all_B_mag)
 
-        # 💡 [핵심 수정] 원본 노드가 아닌 시간에 맞춰 회전된 동적 메쉬 사용!
+        # 원본 노드가 아닌 시간에 맞춰 회전된 동적 메쉬 사용!
         nodes = engine.get_dynamic_nodes(time_step_idx)
         x_coords = nodes[:, 0]
         y_coords = nodes[:, 1]
