@@ -109,8 +109,12 @@ class DataManager:
         self.axial_length = 1.0
         self.symmetry_factor = 1.0
         self.time_step = 0.001
-        self.max_element_id = 0  # 동적 배열 크기 할당을 위한 변수 추가
+        self.max_element_id = 0
         self.moving_band = {}
+
+        # 💡 [철손 해석 추가] 재질 정보 및 영역-재질 매핑 딕셔너리
+        self.materials_info = {}
+        self.region_materials = {}
 
     def load_context(self, json_path: str) -> None:
         if not os.path.exists(json_path):
@@ -121,15 +125,34 @@ class DataManager:
 
         self.moving_band = data.get("moving_band", {})
 
+        # 💡 [철손 해석 추가] 1. 재질(Material) 스펙 파싱
+        if "materials" in data:
+            for mat in data["materials"]:
+                name = mat.get("name")
+                if name:
+                    self.materials_info[name] = {
+                        "kh": float(mat.get("kh", "0")),
+                        "kc": float(mat.get("kc", "0")),
+                        "ke": float(mat.get("ke", "0")),
+                        "has_coreloss": mat.get("has_coreloss_coefficient", False)
+                    }
+
         if "geometry_regions" in data:
             for region in data["geometry_regions"]:
                 name = region.get("name")
                 group_id_str = region.get("group_id")
+                mat_name = region.get("material_name")
+
                 if name and group_id_str:
                     try:
                         group_id = int(group_id_str)
                         self.region_map[name] = group_id
                         self.id_to_name[group_id] = name
+
+                        # 2. 영역 ID와 재질 이름 매핑
+                        if mat_name:
+                            self.region_materials[group_id] = mat_name
+
                     except ValueError:
                         pass
 
@@ -201,7 +224,6 @@ class DataManager:
         for ctype in self.elements:
             self.elements[ctype] = np.vstack(self.elements[ctype])
 
-        # 💡 [수정] 메쉬 로드 완료 후 최대 요소 번호를 클래스 변수에 저장
         self.max_element_id = global_elem_idx + 1
 
         print(f"✅ 메쉬 로드 완료: 총 노드 {len(self.nodes)}개, 총 요소 {global_elem_idx}개")
@@ -217,14 +239,13 @@ class DataManager:
 
         print(f"\n--- '{field_name}' 시계열 데이터 초고속 병렬 파싱 시작 ({num_time_steps} 스텝) ---")
 
-        # 1. 첫 번째 파일에서 블록 타입을 사전 감지하여 텐서 메모리 구조 미리 할당
         first_file = result_files[0]
         block_type = None
         with open(first_file, 'r', encoding='utf-8', errors='ignore') as f:
             for line in f:
                 if line.strip() in ["$NodeData", "$ElementNodeData", "$ElementData"]:
                     b_type = line.strip()
-                    _ = next(f)  # 문자열 태그 수
+                    _ = next(f)
                     s_tags_count = int(_)
                     s_tags = [next(f).strip().replace('"', '') for _ in range(s_tags_count)]
                     if s_tags and s_tags[0] == field_name:
@@ -237,7 +258,6 @@ class DataManager:
 
         self.field_type[field_name] = block_type
 
-        # 💡 [수정] 하드코딩된 50000 대신 실제 메쉬의 최대 요소 번호를 이용해 동적으로 배열 크기 할당
         max_id = getattr(self, 'max_element_id', 50000)
 
         if block_type == "$NodeData":
@@ -245,13 +265,10 @@ class DataManager:
         else:
             self.elem_field_data[field_name] = np.zeros((max_id, 3, num_time_steps), dtype=np.float64)
 
-        # 2. ProcessPoolExecutor를 이용한 멀티 코어 병렬 파싱
-        # (CPU 코어 개수만큼 프로세스를 띄워 파일들을 동시 처리합니다)
         args_list = [(t, result_files[t], field_name) for t in range(num_time_steps)]
 
         completed_count = 0
         with concurrent.futures.ProcessPoolExecutor() as executor:
-            # 병렬 실행 결과 대기
             for future in concurrent.futures.as_completed(
                     [executor.submit(_parse_pos_worker, arg) for arg in args_list]):
                 t_idx, current_block, ids, vals = future.result()
@@ -260,20 +277,16 @@ class DataManager:
                 if current_block is None:
                     continue
 
-                # 파싱된 배열을 메인 텐서에 맵핑 (NumPy 슬라이싱을 통한 고속 적재)
                 if current_block == "$NodeData":
                     valid_mask = (ids - 1) < len(self.nodes)
                     self.field_data[field_name][ids[valid_mask] - 1, 0, t_idx] = vals[valid_mask, 0]
                 else:
-                    # 💡 [수정] 맵핑 시에도 동적으로 할당된 max_id를 사용하여 마스킹
                     valid_mask = ids < max_id
                     self.elem_field_data[field_name][ids[valid_mask], :, t_idx] = vals[valid_mask, :]
 
-                # 프로그레스 바 대용 (10스텝마다 출력)
                 if completed_count % 10 == 0 or completed_count == num_time_steps:
                     print(f"  ... {completed_count}/{num_time_steps} 파일 병렬 처리 완료")
 
-        # 결과 검증
         max_val = np.max(
             np.abs(self.field_data[field_name] if block_type == "$NodeData" else self.elem_field_data[field_name]))
         print(f"  ✅ '{field_name}' 텐서 구축 완료! (최대 절댓값 = {max_val:.6e})")

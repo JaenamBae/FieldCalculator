@@ -132,7 +132,7 @@ def main():
     print(" [TEST 6] Calculator API를 이용한 토크 계산")
     print("=" * 60)
 
-    torque_region = 97300
+    torque_region = 100700
     try:
         Az = Field(engine.extract_field_tensor('Az', torque_region), engine)
         B = Curl_2D(Az, torque_region)
@@ -210,7 +210,7 @@ def main():
         # 역기전력(EMF) 파형에 대해 FFT 수행 (TEST 5에서 계산된 emf_phase 활용)
         freqs, mags, phases = FrequencyAnalyzer.run_fft(time_array, emf_phase)
 
-        # 💡 모터의 전기적 기본 주파수 설정 (예: 60Hz 작동 시)
+        # 모터의 전기적 기본 주파수 설정 (예: 60Hz 작동 시)
         # 해석 조건에 맞게 base_freq를 설정해 주세요.
         base_freq = 60.0
 
@@ -248,7 +248,7 @@ def main():
 
     try:
         # 시각화할 영역 및 시간 스텝 지정 (예: 공극 영역의 첫 번째 스텝)
-        vis_region = 97300
+        vis_region = 100700
         time_step_idx = 0
 
         # 1. B-Field 도출 (Calculator API 활용)
@@ -353,6 +353,83 @@ def main():
 
     except Exception as e:
         print(f"❌ 전체 영역 시각화 실패: {e}")
+
+    # =========================================================
+    # [TEST 11] 주파수 도메인 철손(Core Loss) 해석 (Bertotti 모델)
+    # =========================================================
+    print("\n" + "=" * 60)
+    print(" [TEST 11] 주파수 도메인 철손(Core Loss) 해석")
+    print("=" * 60)
+
+    try:
+        dt = dm.time_step
+        N = len(time_array)
+        total_core_loss = 0.0
+
+        # 주파수 축(Hz) 생성
+        freqs = np.fft.rfftfreq(N, d=dt)
+
+        for region_name, region_id in engine.dm.region_map.items():
+            mat_name = engine.dm.region_materials.get(region_id)
+            if not mat_name: continue
+
+            mat_props = engine.dm.materials_info.get(mat_name, {})
+            # 철손 계수가 활성화된 재질(예: 전기강판)만 해석
+            if not mat_props.get("has_coreloss"): continue
+
+            kh = mat_props["kh"]
+            kc = mat_props["kc"]
+            ke = mat_props["ke"]
+
+            # 1. 해당 영역의 B-Field 도출 (Calculator API)
+            Az = Field(engine.extract_field_tensor('Az', region_id), engine)
+            B = Curl_2D(Az, region_id)
+            Bx_data = B.get_comp('x').data  # 형태: (요소 수, 스텝 수)
+            By_data = B.get_comp('y').data
+
+            # 2. 메쉬 요소 전체에 대해 한 번에 병렬 FFT 수행 (axis=1 방향)
+            fft_Bx = np.fft.rfft(Bx_data, axis=1) / N
+            fft_By = np.fft.rfft(By_data, axis=1) / N
+
+            # DC(0Hz) 성분 제외 및 AC 성분 2배 스케일링
+            mag_Bx = np.abs(fft_Bx)
+            mag_By = np.abs(fft_By)
+            if mag_Bx.shape[1] > 1:
+                mag_Bx[:, 1:] *= 2.0
+                mag_By[:, 1:] *= 2.0
+
+            # 요소별 주파수 성분에 따른 B 벡터의 합성 크기 도출
+            B_n = np.sqrt(mag_Bx ** 2 + mag_By ** 2)
+
+            # 3. 요소별 철손 밀도(W/m^3 등) 계산
+            loss_density = np.zeros(Bx_data.shape[0])
+
+            for i, f in enumerate(freqs):
+                if f == 0: continue  # DC 성분은 철손을 발생시키지 않음
+
+                b = B_n[:, i]
+                # Bertotti 모델 수식: Ph + Pc + Pe
+                p_h = kh * f * (b ** 2)
+                p_c = kc * (f ** 2) * (b ** 2)
+                p_e = ke * (f ** 1.5) * (b ** 1.5)
+
+                loss_density += (p_h + p_c + p_e)
+
+            # 4. 체적 적분을 통한 해당 영역 총 철손(W) 산출
+            # Integrate 연산 호환을 위해 더미 차원(axis=1)을 추가하여 Field 객체로 래핑
+            loss_field = Field(loss_density[:, np.newaxis], engine)
+            region_loss = Integrate(loss_field, region_id)[0]
+
+            print(f"  ✅ '{region_name}' (재질: {mat_name}) 철손: {region_loss:.4f} W")
+            total_core_loss += region_loss
+
+        print(f"\n  🔥 모터 전체 총 철손(Total Core Loss): {total_core_loss:.4f} W")
+
+    except Exception as e:
+        print(f"❌ 철손 해석 실패: {e}")
+
+
+
 
 if __name__ == "__main__":
     main()
