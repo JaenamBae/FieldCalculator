@@ -1,7 +1,7 @@
 import os
 import json
 import numpy as np
-import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 
 # =====================================================================
@@ -46,7 +46,7 @@ def _parse_pos_worker(args):
             # 타겟 필드와 일치하는 블록인지 확인
             if len(str_tags) > 0 and str_tags[0] == field_name:
                 found_block = current_block
-                # 💡 중복 이름(더미 데이터)이 있을 수 있으므로 리스트를 초기화하고 덮어씁니다.
+                # 중복 이름(더미 데이터)이 있을 수 있으므로 리스트를 초기화하고 덮어씁니다.
                 ids = []
                 vals = []
                 for _ in range(num_entries):
@@ -76,7 +76,7 @@ def _parse_pos_worker(args):
                     ids.append(tag_id)
                     vals.append(val_to_store)
                     i += 1
-                # 💡 break 없이 파일 끝까지 탐색(Scan)하여 진짜 데이터를 찾습니다.
+                # break 없이 파일 끝까지 탐색(Scan)하여 진짜 데이터를 찾습니다.
             else:
                 # 타겟 필드가 아니면 데이터 라인 수만큼 통째로 스킵하여 속도 향상
                 i += num_entries
@@ -112,7 +112,7 @@ class DataManager:
         self.max_element_id = 0
         self.moving_band = {}
 
-        # 💡 [철손 해석 추가] 재질 정보 및 영역-재질 매핑 딕셔너리
+        # 재질 정보 및 영역-재질 매핑 딕셔너리
         self.materials_info = {}
         self.region_materials = {}
 
@@ -125,7 +125,7 @@ class DataManager:
 
         self.moving_band = data.get("moving_band", {})
 
-        # 💡 [철손 해석 추가] 1. 재질(Material) 스펙 파싱
+        # 1. 재질(Material) 스펙 파싱
         if "materials" in data:
             for mat in data["materials"]:
                 name = mat.get("name")
@@ -195,7 +195,7 @@ class DataManager:
         if not os.path.exists(msh_path):
             raise FileNotFoundError(f"메쉬 파일을 찾을 수 없습니다: {msh_path}")
 
-        print(f"--- 메쉬 로드 시작: {os.path.basename(msh_path)} ---")
+        print(f"--- Started loading mesh: {os.path.basename(msh_path)} ---")
         mesh = meshio.read(msh_path)
         self.nodes = mesh.points
 
@@ -226,7 +226,7 @@ class DataManager:
 
         self.max_element_id = global_elem_idx + 1
 
-        print(f"✅ 메쉬 로드 완료: 총 노드 {len(self.nodes)}개, 총 요소 {global_elem_idx}개")
+        print(f"✅ Mesh loaded: {len(self.nodes)} nodes, {global_elem_idx} elements")
 
     def load_transient_results(self, result_files: list[str], time_array: list[float], field_name: str = 'Az') -> None:
         """멀티프로세싱(Multi-core)을 활용하여 시계열 결과 파일을 초고속으로 파싱합니다."""
@@ -237,7 +237,7 @@ class DataManager:
             self.field_type = {}
             self.elem_field_data = {}
 
-        print(f"\n--- '{field_name}' 시계열 데이터 초고속 병렬 파싱 시작 ({num_time_steps} 스텝) ---")
+        print(f"\n--- Started parallel parsing for '{field_name}' transient data ({num_time_steps} steps) ---")
 
         first_file = result_files[0]
         block_type = None
@@ -253,7 +253,7 @@ class DataManager:
                         break
 
         if block_type is None:
-            print(f"  ⚠️ 파일 내에 '{field_name}' 필드 데이터가 없습니다.")
+            print(f"  ⚠️ Field data '{field_name}' not found in the files.")
             return
 
         self.field_type[field_name] = block_type
@@ -268,9 +268,9 @@ class DataManager:
         args_list = [(t, result_files[t], field_name) for t in range(num_time_steps)]
 
         completed_count = 0
-        with concurrent.futures.ProcessPoolExecutor() as executor:
-            for future in concurrent.futures.as_completed(
-                    [executor.submit(_parse_pos_worker, arg) for arg in args_list]):
+        num_workers = os.cpu_count() or 4
+        with ThreadPoolExecutor(max_workers=num_workers) as executor:
+            for future in as_completed([executor.submit(_parse_pos_worker, arg) for arg in args_list]):
                 t_idx, current_block, ids, vals = future.result()
                 completed_count += 1
 
@@ -285,8 +285,8 @@ class DataManager:
                     self.elem_field_data[field_name][ids[valid_mask], :, t_idx] = vals[valid_mask, :]
 
                 if completed_count % 10 == 0 or completed_count == num_time_steps:
-                    print(f"  ... {completed_count}/{num_time_steps} 파일 병렬 처리 완료")
+                    print(f"  ... {completed_count}/{num_time_steps} files processed")
 
         max_val = np.max(
             np.abs(self.field_data[field_name] if block_type == "$NodeData" else self.elem_field_data[field_name]))
-        print(f"  ✅ '{field_name}' 텐서 구축 완료! (최대 절댓값 = {max_val:.6e})")
+        print(f"  ✅ Tensor for '{field_name}' built! (Max Abs = {max_val:.6e})")

@@ -4,8 +4,25 @@ import numpy as np
 class Field:
     """모든 물리량의 기본이 되는 최상위 텐서 래퍼(Wrapper) 클래스"""
 
-    def __init__(self, data: np.ndarray, engine=None):
-        self.data = data
+    def __init__(self, data_or_name, engine=None, region_id='All'):
+        # 만약 첫 번째 인자로 문자열(예: 'Az')이 들어오면 엔진에서 자동으로 텐서를 추출합니다!
+        if isinstance(data_or_name, str) and engine is not None:
+            name = data_or_name
+            rid_str = str(region_id).strip("'")
+            if rid_str == 'All':
+                d_list = []
+                for rid in engine.dm.region_map.values():
+                    try:
+                        d = engine.extract_field_tensor(name, rid)
+                        if len(d) > 0: d_list.append(d)
+                    except: pass
+                if not d_list: raise ValueError(f"Field '{name}' not found")
+                self.data = np.concatenate(d_list, axis=0)
+            else:
+                self.data = engine.extract_field_tensor(name, region_id)
+        else:
+            self.data = data_or_name
+
         self.engine = engine  # 메쉬 및 컨텍스트 정보에 접근하기 위한 엔진 참조
 
     # 파이썬 매직 메서드(Magic Methods)를 이용한 연산자 오버로딩
@@ -28,11 +45,9 @@ class Field:
     def __truediv__(self, other):
         return Field(self.data / (other.data if isinstance(other, Field) else other), self.engine)
 
-    # 분모에 Field 객체가 들어갈 때 (예: 1 / R)
     def __rtruediv__(self, other):
         return Field((other.data if isinstance(other, Field) else other) / self.data, self.engine)
 
-    # 제곱근 및 지수 연산 (예: R ** 0.5)
     def __pow__(self, power):
         return Field(self.data ** power, self.engine)
 
@@ -84,10 +99,25 @@ class SpatialField:
 # 범용 공간 미적분 연산자 (Calculus Operators)
 # =====================================================================
 
-def Integrate(field: Field, region_identifier) -> np.ndarray:
+def _get_nodes_for_region(engine, region_id):
+    """영역 ID가 'All'일 경우 전체 영역의 삼각형 노드들을 모아서 반환합니다."""
+    if str(region_id).strip("'") == 'All':
+        nodes_list = []
+        for rid in engine.dm.region_map.values():
+            try:
+                n, _ = engine._get_region_triangle_nodes(rid)
+                if len(n) > 0: nodes_list.append(n)
+            except: pass
+        if not nodes_list: raise ValueError("No triangle elements found in any region.")
+        return np.concatenate(nodes_list)
+    else:
+        n, _ = engine._get_region_triangle_nodes(region_id)
+        return n
+
+def Integrate(field: Field, region_identifier='All') -> np.ndarray:
     """임의의 필드 객체를 지정된 영역에 대해 체적분(Area * Length * Symmetry)합니다."""
     engine = field.engine
-    tri_nodes, _ = engine._get_region_triangle_nodes(region_identifier)
+    tri_nodes = _get_nodes_for_region(engine, region_identifier)
     node_coords = engine.dm.nodes[tri_nodes]
     areas = engine._get_triangle_areas(node_coords)
 
@@ -103,10 +133,10 @@ def Integrate(field: Field, region_identifier) -> np.ndarray:
     return total_sum * engine.dm.axial_length * engine.dm.symmetry_factor
 
 
-def Grad_2D(scalar_field: Field, region_identifier) -> VectorField:
+def Grad_2D(scalar_field: Field, region_identifier='All') -> VectorField:
     """스칼라 필드의 기울기(Gradient) ∇φ = (dφ/dx, dφ/dy)를 계산하여 벡터 필드로 반환합니다."""
     engine = scalar_field.engine
-    tri_nodes, _ = engine._get_region_triangle_nodes(region_identifier)
+    tri_nodes = _get_nodes_for_region(engine, region_identifier)
     node_coords = engine.dm.nodes[tri_nodes]
     areas = engine._get_triangle_areas(node_coords)
 
@@ -119,14 +149,14 @@ def Grad_2D(scalar_field: Field, region_identifier) -> VectorField:
 
     # 1차 삼각형 요소(CST)의 형상 함수(Shape Function) 편미분 적용
     Gx = (V1 * (y2 - y3)[:, np.newaxis] + V2 * (y3 - y1)[:, np.newaxis] + V3 * (y1 - y2)[:, np.newaxis]) / (
-                2 * areas[:, np.newaxis])
+            2 * areas[:, np.newaxis])
     Gy = (V1 * (x3 - x2)[:, np.newaxis] + V2 * (x1 - x3)[:, np.newaxis] + V3 * (x2 - x1)[:, np.newaxis]) / (
-                2 * areas[:, np.newaxis])
+            2 * areas[:, np.newaxis])
 
     return VectorField(np.stack((Gx, Gy), axis=1), engine)
 
 
-def Curl_2D(az_field: Field, region_identifier) -> VectorField:
+def Curl_2D(az_field: Field, region_identifier='All') -> VectorField:
     """2D 스칼라 포텐셜(Az)의 회전(Curl) ∇ × Az = (dAz/dy, -dAz/dx)를 계산합니다."""
     # Gradient를 재사용하여 하드코딩 없이 우아하게 도출
     grad = Grad_2D(az_field, region_identifier)
@@ -137,7 +167,7 @@ def Curl_2D(az_field: Field, region_identifier) -> VectorField:
     return VectorField(np.stack((gy.data, -gx.data), axis=1), az_field.engine)
 
 
-def Div_2D(vx_field: Field, vy_field: Field, region_identifier) -> Field:
+def Div_2D(vx_field: Field, vy_field: Field, region_identifier='All') -> Field:
     """2D 벡터 필드의 발산(Divergence) ∇·V = dVx/dx + dVy/dy 를 계산합니다.
        (입력되는 vx, vy는 노드 데이터(NodeData)를 가진 스칼라 필드여야 합니다.)"""
     # Gradient를 재사용하여 성분별 미분 후 합산

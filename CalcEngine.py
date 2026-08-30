@@ -16,7 +16,7 @@ class CalcEngine:
             else:
                 region_id = self.dm.region_map.get(region_identifier)
                 if region_id is None:
-                    raise ValueError(f"영역 이름 '{region_identifier}'을 찾을 수 없습니다.")
+                    raise ValueError(f"Region identifier '{region_identifier}' not found.")
         else:
             region_id = region_identifier
 
@@ -46,7 +46,7 @@ class CalcEngine:
         """범용 Calculator에서 사용할 수 있도록 필드 텐서를 추출합니다."""
         tri_nodes, elem_ids = self._get_region_triangle_nodes(region_identifier)
         if len(tri_nodes) == 0:
-            raise ValueError(f"'{region_identifier}' 영역에 삼각형 요소가 없습니다.")
+            raise ValueError(f"No triangle elements found in region '{region_identifier}'.")
 
         field_type = getattr(self.dm, 'field_type', {}).get(field_name)
         if field_type == "$NodeData":
@@ -55,7 +55,7 @@ class CalcEngine:
         elif field_type in ["$ElementData", "$ElementNodeData"]:
             return self.dm.elem_field_data[field_name][elem_ids, :, :]
         else:
-            raise ValueError(f"필드 '{field_name}' 데이터가 메모리에 없습니다.")
+            raise ValueError(f"Field '{field_name}' data is not in memory.")
 
     def get_dynamic_nodes(self, time_step_idx: int) -> np.ndarray:
         """시간 스텝에 따라 컨텍스트에 명시된 회전 영역(moving_object_group_ids)만 정확히 회전시킨 동적 노드 좌표를 반환합니다."""
